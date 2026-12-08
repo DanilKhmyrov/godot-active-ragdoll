@@ -35,6 +35,11 @@ func pull() -> float:
 	return maxf(sin(phase * TAU), 0.0) + maxf(sin(phase * TAU + PI), 0.0)
 
 
+## Compatibility callback for Godot 4.4.
+func _process_modification() -> void:
+	_process_modification_with_delta(get_physics_process_delta_time() if Engine.is_in_physics_frame() else get_process_delta_time())
+
+
 func _process_modification_with_delta(delta: float) -> void:
 	if weight <= 0.001:
 		return

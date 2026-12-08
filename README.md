@@ -17,6 +17,12 @@ Godot 4.4+, Jolt or Godot Physics.
 
 ![Getting up from the back and from face down](docs/getup.gif)
 
+## New in 0.4.0
+
+![The same fall in 0.3.0 and 0.4.0](docs/fall-040.gif)
+
+During a sideways fall, the arms keep reaching toward the floor as the torso rolls. When a supporting leg buckles, the brace follows the motion of the chest and hips. Opposing thighs can collide, and the visible legs are corrected near the floor after the skeleton restores their lengths.
+
 ## New in 0.3.0
 
 ![The same two shoves in 0.2.0 and 0.3.0](docs/balance-030.gif)

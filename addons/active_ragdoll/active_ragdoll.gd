@@ -136,6 +136,7 @@ var _partial: Array[StringName] = []
 var _t := 0.0
 var _fades := {}             # group → [from tone, start time, duration]
 var _brace := 0.0            # 0..1 — arms reach for the ground / protect
+var _brace_side_weight := -1.0  # lateral component of the initial fall; negative until the hips start moving
 var _brace_until := 0.0
 var _hit_until := -1.0
 var _release_t := -1.0
@@ -169,6 +170,7 @@ var _drift := Vector3.ZERO
 var _drift_prev := Vector3.INF
 var _com_speed := 0.0
 var _fall_at := -1.0
+var _leg_buckled := false
 var _stumble := false
 var _stumble_t := 0.0
 var _support_h := 1.0       # stumbling: how well the feet are under the body, 0..1 — the hips' horizontal pin
@@ -304,7 +306,9 @@ func _chain_exceptions() -> void:
 				continue
 			var pa: String = _parent[a]
 			var pb: String = _parent[b]
-			var near: bool = pa == b or pb == a or pa == pb \
+			# Opposing thighs are siblings at the hips but can cross when the body rolls.
+			var opposing_thighs := a == "LeftUpperLeg" and b == "RightUpperLeg"
+			var near: bool = pa == b or pb == a or (pa == pb and not opposing_thighs) \
 				or (pa != "" and _parent.get(pa, "") == b) or (pb != "" and _parent.get(pb, "") == a)
 			if near:
 				PhysicsServer3D.body_add_collision_exception((bones[a] as PhysicalBone3D).get_rid(), (bones[b] as PhysicalBone3D).get_rid())
@@ -315,7 +319,7 @@ func _chain_exceptions() -> void:
 func _capsule(pb: PhysicalBone3D) -> Array:
 	var l: float = pb.get_meta(&"ragdoll_length", 0.2)
 	var r: float = pb.get_meta(&"ragdoll_radius", 0.05)
-	var z := pb.global_basis.z.normalized() * maxf(l * 0.5 - r * 0.25, 0.0)
+	var z := pb.global_basis.z.normalized() * maxf(l * 0.5 - r * 0.75, 0.005)
 	return [pb.global_position - z, pb.global_position + z, r]
 
 
@@ -398,6 +402,7 @@ func _descends(k: String, ancestor: String) -> bool:
 ## v — velocity of the root (hips), world, absolute (include the character's own movement); every other bone adds
 ## how it moved relative to the root in the animation. spin — extra angular velocity of every bone.
 func start(v := Vector3.ZERO, spin := Vector3.ZERO, exceptions: Array = [], exception_time := 1.0) -> void:
+	_leg_buckled = false
 	_end_writhe()
 	_alive = false
 	_stop_partial()
@@ -480,6 +485,7 @@ func fall(start_tone := 0.6, duration := 1.6, brace := true) -> void:
 		# legs buckle at once (they would prop the body up like a plank), the torso and arms keep some tone
 		_fades[g] = [start_tone * (0.5 if g == "legs" else 1.0), _t, duration * (0.15 if g == "legs" else 1.0)]
 	if brace:
+		_brace_side_weight = -1.0
 		_brace = 1.0
 		_brace_until = _t + duration
 
@@ -623,6 +629,7 @@ func puppet(on: bool, keep_physics := false) -> void:
 	_drift_prev = Vector3.INF
 	_com_speed = 0.0
 	_fall_at = -1.0
+	_leg_buckled = false
 	_stumble = false
 	_support_h = 1.0
 	_com_prev = Vector3.INF
@@ -724,6 +731,7 @@ func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance 
 		return
 	if g == "legs" and _leg_supports_weight(b):
 		# A planted leg cannot take the catch step when it buckles.
+		_leg_buckled = true
 		_stumble = false
 		_fall_at = _t + 0.2 if _fall_at < 0.0 else minf(_fall_at, _t + 0.2)
 		return
@@ -1240,6 +1248,19 @@ func _physics_process(delta: float) -> void:
 	var err_sum := 0.0
 	var count := 0
 	var sk_basis := skeleton.global_basis.orthonormalized()
+	var roll_axis := Vector3.ZERO
+	var lateral_brace := 0.0
+	if _brace > 0.0:
+		var hips_basis := _bone_basis(_root_name())
+		roll_axis = hips_basis.z.normalized()
+		if _brace_side_weight < 0.0:
+			var velocity := _root_velocity()
+			var travel := Vector3(velocity.x, 0.0, velocity.z)
+			if travel.length() > 0.3:
+				# Choose the fall direction before the torso rolls onto the floor.
+				var sideways := absf(travel.normalized().dot(hips_basis.x.normalized()))
+				_brace_side_weight = smoothstep(0.5, 0.9, sideways)
+		lateral_brace = _brace * maxf(_brace_side_weight, 0.0)
 	for n: String in bones:
 		var p: String = _parent[n]
 		if p == "":
@@ -1276,6 +1297,9 @@ func _physics_process(delta: float) -> void:
 		var ppb := bones[p] as PhysicalBone3D
 		var parent_sim := _partial.is_empty() or _partial.has(StringName(p))
 		var parent_w := ppb.angular_velocity if parent_sim else Vector3.ZERO
+		# Keep the reach stable about the trunk’s roll axis as the shoulder tips sideways.
+		if lateral_brace > 0.0 and overrides.has(n) and _group[n] == "arms":
+			parent_w -= roll_axis * parent_w.dot(roll_axis) * lateral_brace
 		var want_w := parent_w + axis * angle * rate
 		var k := clampf(damping_ratio * rate * delta * 2.0, 0.0, 0.9)
 		var dw := ((want_w - pb.angular_velocity) * k).limit_length(max_angular_step)
@@ -1743,6 +1767,11 @@ func _brace_targets() -> Dictionary:
 	var side_axis := hips.x.normalized()      # towards the body's left
 	var fwd := hips.z.normalized()
 	var v := _root_velocity()
+	if _leg_buckled:
+		# The hips can slide out while the chest tips in a different direction.
+		var chest := bones.get("UpperChest") as PhysicalBone3D
+		if chest:
+			v = (v + chest.linear_velocity) * 0.5
 	var flat := Vector3(v.x, 0.0, v.z)
 	var dir: Vector3
 	if flat.length() > 0.3:

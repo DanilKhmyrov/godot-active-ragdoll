@@ -20,6 +20,11 @@ func setup(ar: ActiveRagdoll, bone_names: Array) -> void:
 		weights.append(1.0 / maxf(spine.size(), 1))
 
 
+## Compatibility callback for Godot 4.4.
+func _process_modification() -> void:
+	_process_modification_with_delta(0.0)
+
+
 func _process_modification_with_delta(_delta: float) -> void:
 	if ragdoll == null:
 		return

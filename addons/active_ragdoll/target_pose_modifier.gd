@@ -12,6 +12,11 @@ func setup(ar: ActiveRagdoll) -> void:
 	ragdoll = ar
 
 
+## Compatibility callback for Godot 4.4.
+func _process_modification() -> void:
+	_process_modification_with_delta(0.0)
+
+
 func _process_modification_with_delta(_delta: float) -> void:
 	if ragdoll == null:
 		return
