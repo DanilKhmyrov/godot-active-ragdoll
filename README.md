@@ -17,6 +17,12 @@ Godot 4.4+, Jolt or Godot Physics.
 
 ![Getting up from the back and from face down](docs/getup.gif)
 
+## New in 0.3.0
+
+![The same two shoves in 0.2.0 and 0.3.0](docs/balance-030.gif)
+
+A second shove changes the momentum of a stumble. Push in the same direction and the feet can lose the race. Push back before the trip and the character can catch itself. A hit to a raised leg lets the other foot support the body. The demo also passes the contact point into shoves and knock-downs, so hitting one side of the chest turns it.
+
 ## Install
 
 Copy `addons/active_ragdoll` into your project's `addons/`. Enabling the plugin is optional, the classes are global.
@@ -66,6 +72,8 @@ ragdoll.stagger(&"UpperChest", dir * 12.0)    # step at ragdoll.stagger_velocity
 ```
 
 See `demo/character.gd` for a complete character.
+
+For a shove or knock-down at a known contact point, pass its world position as the final argument to `puppet_hit`, `stagger` or `knock`. An off-centre impulse can turn the struck physical bone.
 
 ## How it works
 

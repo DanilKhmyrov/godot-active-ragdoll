@@ -7,7 +7,7 @@ extends SceneTree
 
 var demo: Node3D
 var _t := 0.0
-var _gap := {}        # character → largest gap (m) between a shown bone and its body, standing calm in puppet mode
+var _gap := {}        # character → largest gap (m) between a shown bone and its body, in puppet mode outside hit reactions
 var _gap_now := {}    # character → that gap this frame
 var _gap_bone := {}   # character → the bone with it
 var _fails: Array[String] = []
@@ -135,10 +135,9 @@ func _run() -> void:
 	for n in ["Player", "Standing", "Walking", "Animated"]:
 		_expect(not _c(n).down and _c(n).body_position().y > 0.8, n + " did not stand up")
 		print("CHECK standing gap %-8s %.1f cm" % [n, float(_gap.get(n, 0.0)) * 100.0])
-		# a walking puppet's joints still give (pins outpull them) — known, only reported
-		if n != "Walking":
-			_expect(float(_gap.get(n, 0.0)) < 0.04, "%s: a bone was shown %.0f cm from its body" % [n, float(_gap.get(n, 0.0)) * 100.0])
+		var limit := 0.06 if n == "Walking" else 0.04
+		_expect(float(_gap.get(n, 0.0)) < limit, "%s: a bone was shown %.0f cm from its body" % [n, float(_gap.get(n, 0.0)) * 100.0])
 	for f in _fails:
 		print("FAIL ", f)
 	print("CHECK done, %d failed" % _fails.size())
-	quit()
+	quit(0 if _fails.is_empty() else 1)

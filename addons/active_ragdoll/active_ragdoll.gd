@@ -98,7 +98,7 @@ signal recovered
 @export var stumble_min_speed := 0.45
 ## Puppet, stumbling: fastest the feet can step, m/s.
 @export var stumble_step_speed := 2.8
-## Puppet, stumbling: a body sent off faster than this (m/s) is caught by the steps; faster (up to balance_max_speed)
+## Puppet, stumbling: a body sent off below this speed (m/s) is caught by the steps; faster (up to balance_max_speed)
 ## it stumbles a few steps and trips — sooner the faster it goes.
 @export var stumble_catch_speed := 1.8
 ## Puppet, stumbling: how hard the stepping feet brake the body, m/s² (at full support) — a lower value, longer stumbles.
@@ -542,7 +542,7 @@ func hitting() -> bool:
 ## everything above the hips, times the chest height), its weight topples it further, muscles and the feet stepping
 ## under it bring it back. The lean is shown by LeanModifier on top of the animation — no bone physics, nothing to
 ## stretch; the body only goes ragdoll when balance_lost is emitted.
-func stagger(bone_name: StringName, impulse: Vector3) -> bool:
+func stagger(bone_name: StringName, impulse: Vector3, world_point := Vector3.INF) -> bool:
 	if _running or _lean_mod == null:
 		return false
 	var base := ""
@@ -555,7 +555,7 @@ func stagger(bone_name: StringName, impulse: Vector3) -> bool:
 	var hit_pb := bones.get(String(bone_name), bones[base]) as PhysicalBone3D
 	var joint := (skeleton.global_transform * skeleton.get_bone_global_pose(_idx[base])).origin
 	var anim_hit := (skeleton.global_transform * skeleton.get_bone_global_pose(_idx.get(String(bone_name), _idx[base]))).origin
-	var r := anim_hit - joint
+	var r := (world_point if world_point.is_finite() else anim_hit) - joint
 	var w := r.cross(impulse) / float(_inertia[base]) * stagger_power     # torso angular velocity
 	# chest velocity of that rotation (horizontal) — the lean velocity
 	var v := w.cross(Vector3.UP * _chest_height())
@@ -656,7 +656,7 @@ func recently_hit(secs := 0.8) -> bool:
 ## leg also takes the hips' pin (balance) — `balance` 0..1 how much.
 ## hold — seconds the struck part (and the hips, if balance > 0.5) stays weak before recovering: a wounded leg that
 ## keeps giving way for a moment is what makes a body sink or fall.
-func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance := -1.0, hold := 0.0) -> void:
+func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance := -1.0, hold := 0.0, world_point := Vector3.INF) -> void:
 	var b := String(bone_name)
 	if not bones.has(b):
 		b = _root_name()
@@ -712,7 +712,7 @@ func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance 
 		for n: String in bones:
 			if _group[n] == "spine" and n != root:
 				_pin_mul[n] = maxf(_pin_mul[n], spine_brace)
-	_blow(b, impulse, hit_share)
+	_blow(b, impulse, hit_share, world_point)
 	_last_hit = _t
 	# the blow would move the whole body faster than it can stop (balance_max_speed): it staggers a moment and goes
 	# down. (Pins eat the momentum within a few ticks, so this is decided at the blow, not measured afterwards.)
@@ -720,28 +720,46 @@ func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance 
 	for pb: PhysicalBone3D in bones.values():
 		total += pb.mass
 	var speed := Vector2(impulse.x, impulse.z).length() / maxf(total, 1.0)
-	if bal > 0.5 and speed > balance_max_speed and _fall_at < 0.0:
-		_fall_at = _t + 0.25
-	elif g == "legs" and bal > 0.5 and speed > stumble_min_speed:
-		# a leg knocked out from under the body cannot step — no stumbling: the body sags onto it and goes down
+	if bal <= 0.5 or speed <= stumble_min_speed:
+		return
+	if g == "legs" and _leg_supports_weight(b):
+		# A planted leg cannot take the catch step when it buckles.
 		_stumble = false
 		_fall_at = _t + 0.2 if _fall_at < 0.0 else minf(_fall_at, _t + 0.2)
-	elif bal > 0.5 and speed > stumble_min_speed:
-		# the body goes with the blow and the feet have to catch it (see _stumble_tick)
-		if not _stumble:
-			_stumble_t = 0.0
-			_caught = 0.0
-			_body_v = Vector3.ZERO
-			_trip_at = -1.0
-			_flail_k = 0.0
-		_stumble = true
-		_support_h = 0.0
-		_body_v += Vector3(impulse.x, 0.0, impulse.z) / maxf(total, 1.0)
-		var over := inverse_lerp(stumble_catch_speed, balance_max_speed, _body_v.length())
-		if over > 0.0:
-			# too fast to be caught: a few steps, then the feet tangle
-			var trip := _stumble_t + lerpf(1.0, 0.35, clampf(over, 0.0, 1.0))
-			_trip_at = trip if _trip_at < 0.0 else minf(_trip_at, trip)
+		return
+	if not _stumble:
+		_stumble_t = 0.0
+		_caught = 0.0
+		_body_v = Vector3.ZERO
+		_trip_at = -1.0
+		_flail_k = 0.0
+	_stumble = true
+	_support_h = 0.0
+	var impulse_v := Vector3(impulse.x, 0.0, impulse.z) / maxf(total, 1.0)
+	var opposing := impulse_v.dot(_body_v) < 0.0
+	_body_v += impulse_v
+	var remaining_speed := _body_v.length()
+	if remaining_speed > stumble_catch_speed:
+		var over := (remaining_speed - stumble_catch_speed) / maxf(balance_max_speed - stumble_catch_speed, 0.001)
+		var delay := lerpf(1.0, 0.25, clampf(over, 0.0, 1.0))
+		var trip := _stumble_t + delay
+		_trip_at = trip if _trip_at < 0.0 else minf(_trip_at, trip)
+	elif opposing:
+		# A second contact can arrest a fall before the feet cross.
+		_trip_at = -1.0
+
+
+## Compare foot heights in the current pose. A raised swing foot can give without removing support.
+func _leg_supports_weight(b: String) -> bool:
+	for side: String in ["Left", "Right"]:
+		if not b.begins_with(side):
+			continue
+		var foot := bones.get(side + "Foot") as PhysicalBone3D
+		var other := bones.get(("Right" if side == "Left" else "Left") + "Foot") as PhysicalBone3D
+		if foot and other:
+			var clearance := float(foot.get_meta(&"ragdoll_radius", 0.05)) * 1.5
+			return foot.global_position.y - other.global_position.y <= clearance
+	return true
 
 
 ## A blow into bone `b` (impulse, N·s, world) as velocity changes — not apply_central_impulse: impulses given to a
@@ -750,7 +768,7 @@ func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance 
 ## blow in one light body in one tick tears through the joint limits. Nothing reaches the bodies off the chain (the
 ## legs under a struck chest): they only follow through the joints — the body topples from the blow instead of
 ## flying off as one block.
-func _blow(b: String, impulse: Vector3, share := -1.0) -> void:
+func _blow(b: String, impulse: Vector3, share := -1.0, world_point := Vector3.INF) -> void:
 	_wound = b
 	var chain: Array[PhysicalBone3D] = []
 	var c := b
@@ -769,7 +787,13 @@ func _blow(b: String, impulse: Vector3, share := -1.0) -> void:
 		share = 1.0
 	elif share < 0.0:
 		share = weights[0] / (weights[0] + rest)
-	chain[0].linear_velocity += impulse * share / maxf(chain[0].mass, 0.1)
+	var struck := chain[0]
+	var struck_impulse := impulse * share
+	struck.linear_velocity += struck_impulse / maxf(struck.mass, 0.1)
+	if world_point.is_finite():
+		# The contact supplies angular impulse about the struck body’s centre of mass.
+		var angular_impulse := (world_point - struck.global_position).cross(struck_impulse)
+		struck.angular_velocity += (angular_impulse / float(_own_inertia[b])).limit_length(12.0)
 	for i in range(1, chain.size()):
 		# each body takes its part where the blow reaches it — at the joint of the body below it in the chain: an arm
 		# pulled sideways turns the chest about the spine, a push into the chest rocks the hips, not only shifts them
@@ -783,7 +807,7 @@ func _blow(b: String, impulse: Vector3, share := -1.0) -> void:
 ## Knocked over by a blow into `bone_name` (impulse, N·s, world): from puppet mode, from plain animation (the ragdoll
 ## starts with the character's velocity `v`) or an already falling body. The blow lands where it hit — the struck part
 ## goes first and the rest follows through the joints; `how` — "fall" (alive: braces), "die" or "limp".
-func knock(bone_name: StringName, impulse: Vector3, how := "fall", v := Vector3.ZERO) -> void:
+func knock(bone_name: StringName, impulse: Vector3, how := "fall", v := Vector3.ZERO, world_point := Vector3.INF) -> void:
 	var b := String(bone_name) if bones.has(String(bone_name)) else _root_name()
 	if _puppet:
 		release(how)
@@ -797,7 +821,7 @@ func knock(bone_name: StringName, impulse: Vector3, how := "fall", v := Vector3.
 			_:
 				for n: String in bones:
 					tone[n] = 0.0
-	_blow(b, impulse)
+	_blow(b, impulse, -1.0, world_point)
 
 
 ## Puppet: where the body is compared with the animation — horizontal drift of the centre of mass (world, m) and drop
@@ -965,8 +989,8 @@ func _puppet_tick(delta: float) -> void:
 		return
 	if (_drift.length() > balance_max_drift and not _stumble) or _drop > balance_max_drop or knocked:
 		_fall_at = -1.0
-		_stumble = false
 		balance_lost.emit()
+		_stumble = false
 
 
 ## Stumbling (puppet): the feet step to catch the body a blow sent off. The feet have to go as fast as the body

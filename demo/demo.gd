@@ -152,11 +152,11 @@ func _use_tool(at: Vector2) -> void:
 		1:
 			# a shove is horizontal
 			var flat := Vector3(dir.x, 0.0, dir.z).normalized()
-			c.shove(bone, flat * amount)
+			c.shove(bone, flat * amount, p[2])
 		2:
 			c.kill(bone, dir * amount)
 		3:
-			c.knock_down(bone, Vector3(dir.x, 0.15, dir.z).normalized() * amount)
+			c.knock_down(bone, Vector3(dir.x, 0.15, dir.z).normalized() * amount, p[2])
 
 
 func _throw_crate() -> void:

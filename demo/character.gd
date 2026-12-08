@@ -14,6 +14,7 @@ const GetUpFront := preload("res://demo/getup_front.gd")
 ## Ground speed of the clips (m/s) — the character moves this fast when the clip plays at speed 1.
 const CLIP_SPEED := {"Walk": 1.15, "Jog_Fwd": 2.9}
 const WALK := 1.3
+const PATROL_WALK := 1.0
 const RUN := 3.2
 ## Capsule radii (m) that fit the mannequin's mesh — measured with demo/tools/probe_radii.gd.
 const MANNEQUIN_RADII := {
@@ -44,6 +45,7 @@ var getting_up := false
 
 var _step_v := Vector3.ZERO
 var _patrol_origin := Vector3.ZERO
+var _patrol_axis := Vector3.RIGHT
 var _patrol_sign := 1.0
 var _clip := ""
 
@@ -79,6 +81,7 @@ func _ready() -> void:
 		lib.add_animation("GetUpFront", GetUpFront.build(skeleton, anim.get_animation("Idle")))
 	crawl = ragdoll.add_crawl_modifier()
 	_patrol_origin = global_position
+	_patrol_axis = global_basis.x.normalized()
 	_play("Idle")
 	# the ragdoll starts from what was on screen: let the animation pose the skeleton first (the first physics
 	# frames can run before any process frame)
@@ -100,11 +103,14 @@ func _physics_process(delta: float) -> void:
 		return
 	var dir := move_dir
 	if patrol > 0.0:
-		var x := (global_position - _patrol_origin).dot(global_basis.x)
+		var x := (global_position - _patrol_origin).dot(_patrol_axis)
 		if absf(x) > patrol and signf(x) == _patrol_sign:
 			_patrol_sign = -_patrol_sign
-		dir = global_basis.x * _patrol_sign
-	var want := dir * (RUN if running else WALK)
+		dir = _patrol_axis * _patrol_sign
+	var speed := RUN if running else WALK
+	if patrol > 0.0:
+		speed = PATROL_WALK
+	var want := dir * speed
 	var flat := Vector3(velocity.x, 0.0, velocity.z)
 	flat = flat.move_toward(want, 8.0 * delta)
 	if ragdoll.staggering():
@@ -159,11 +165,11 @@ func shoot(bone: StringName, impulse: Vector3) -> void:
 
 ## A shove that may knock the body over: puppet — a blow to the balance (the body staggers; a hard one — over 1.3 m/s
 ## for the whole body — knocks it down); animated — stagger.
-func shove(bone: StringName, impulse: Vector3) -> void:
+func shove(bone: StringName, impulse: Vector3, world_point := Vector3.INF) -> void:
 	if ragdoll.is_puppet():
-		ragdoll.puppet_hit(bone, impulse, 1.0, 0.6, 0.3)
+		ragdoll.puppet_hit(bone, impulse, 1.0, 0.6, 0.3, world_point)
 	elif not ragdoll.is_running():
-		ragdoll.stagger(bone, impulse)
+		ragdoll.stagger(bone, impulse, world_point)
 
 
 ## Killed by a shot into `bone`: the body collapses (legs first) carrying the blow.
@@ -185,11 +191,11 @@ func kill(bone: StringName, impulse: Vector3) -> void:
 
 ## Knocked over alive by a blow into `bone` (`impulse`, N·s, world): falls bracing with the arms (forwards) or tucking
 ## the chin (backwards).
-func knock_down(bone: StringName, impulse: Vector3) -> void:
+func knock_down(bone: StringName, impulse: Vector3, world_point := Vector3.INF) -> void:
 	if down:
 		return
 	_go_down()
-	ragdoll.knock(bone, impulse, "fall", velocity)
+	ragdoll.knock(bone, impulse, "fall", velocity, world_point)
 
 
 ## Wounded: drops to the ground and crawls away on the physical body (puppet mode following CrawlModifier).
@@ -233,19 +239,19 @@ func get_up() -> void:
 	getting_up = true
 	# face down (or on a side): up onto hands and knees; on the back: up from the back (half on the back: roll onto
 	# it first)
-	var name := "GetUpFront" if ragdoll.lying_face_down() else "GetUp"
-	if name == "GetUp" and not ragdoll.lying_on_back():
+	var clip_name := "GetUpFront" if ragdoll.lying_face_down() else "GetUp"
+	if clip_name == "GetUp" and not ragdoll.lying_on_back():
 		ragdoll.roll_over()
 		while ragdoll.rolling():
 			await get_tree().physics_frame
-	var clip := anim.get_animation(name)
+	var clip := anim.get_animation(clip_name)
 	global_transform = ragdoll.get_up_transform(self, ActiveRagdoll.clip_pose(skeleton, clip, "Hips", 0.0))
 	velocity = Vector3.ZERO
 	_step_v = Vector3.ZERO
-	_clip = name
+	_clip = clip_name
 	# the clip starts slow and speeds up — the lying body has to catch up with its first frame before it moves on
 	anim.speed_scale = 0.4
-	anim.play(name, 0.0)
+	anim.play(clip_name, 0.0)
 	anim.seek(0.0, true)
 	create_tween().tween_property(anim, "speed_scale", 1.0, 0.5).set_ease(Tween.EASE_IN)
 	ragdoll.get_up(clip.length + 0.35, 0.35)
