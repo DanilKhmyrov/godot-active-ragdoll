@@ -98,6 +98,8 @@ signal recovered
 @export var stumble_min_speed := 0.45
 ## Puppet, stumbling: fastest the feet can step, m/s.
 @export var stumble_step_speed := 2.8
+## Enable procedural side steps on humanoids. Play a standing pose while side_stepping() is true.
+@export var lateral_steps := false
 ## Puppet, stumbling: a body sent off below this speed (m/s) is caught by the steps; faster (up to balance_max_speed)
 ## it stumbles a few steps and trips — sooner the faster it goes.
 @export var stumble_catch_speed := 1.8
@@ -173,6 +175,11 @@ var _fall_at := -1.0
 var _leg_buckled := false
 var _stumble := false
 var _stumble_t := 0.0
+const SIDE_STEP_TIME := 0.22
+var _side_lead := ""
+var _side_origin := Vector3.ZERO
+var _side_stride := Vector3.ZERO
+var _side_phase := -1
 var _support_h := 1.0       # stumbling: how well the feet are under the body, 0..1 — the hips' horizontal pin
 var _step_v := Vector3.ZERO # stumbling: where the feet should go, m/s (world, horizontal)
 var _body_v := Vector3.ZERO # stumbling: how fast the body goes (world, horizontal) — the blow, braked by the steps
@@ -664,6 +671,25 @@ func recently_hit(secs := 0.8) -> bool:
 ## hold — seconds the struck part (and the hips, if balance > 0.5) stays weak before recovering: a wounded leg that
 ## keeps giving way for a moment is what makes a body sink or fall.
 func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance := -1.0, hold := 0.0, world_point := Vector3.INF) -> void:
+	_respond_to_hit(bone_name, impulse, unpin, balance, hold, world_point, true)
+
+
+## Respond to momentum already transferred by a physical collision, in world N·s.
+## Combine simultaneous contacts and report only newly transferred momentum each tick.
+func puppet_contact(bone_name: StringName, impulse: Vector3) -> void:
+	if not is_puppet() or impulse.is_zero_approx():
+		return
+	var total := 0.0
+	for body: PhysicalBone3D in bones.values():
+		total += body.mass
+	var speed := impulse.slide(Vector3.UP).length() / maxf(total, 1.0)
+	var reaction := smoothstep(0.0, maxf(stumble_min_speed, 0.001), speed)
+	if reaction > 0.01:
+		_respond_to_hit(bone_name, impulse, reaction, 0.6 * reaction, 0.3 * reaction, Vector3.INF, false)
+
+
+func _respond_to_hit(bone_name: StringName, impulse: Vector3, unpin: float, balance: float,
+		hold: float, world_point: Vector3, apply_impulse: bool) -> void:
 	var b := String(bone_name)
 	if not bones.has(b):
 		b = _root_name()
@@ -719,7 +745,8 @@ func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance 
 		for n: String in bones:
 			if _group[n] == "spine" and n != root:
 				_pin_mul[n] = maxf(_pin_mul[n], spine_brace)
-	_blow(b, impulse, hit_share, world_point)
+	if apply_impulse:
+		_blow(b, impulse, hit_share, world_point)
 	_last_hit = _t
 	# the blow would move the whole body faster than it can stop (balance_max_speed): it staggers a moment and goes
 	# down. (Pins eat the momentum within a few ticks, so this is decided at the blow, not measured afterwards.)
@@ -736,6 +763,13 @@ func puppet_hit(bone_name: StringName, impulse: Vector3, unpin := 0.95, balance 
 		_fall_at = _t + 0.2 if _fall_at < 0.0 else minf(_fall_at, _t + 0.2)
 		return
 	if not _stumble:
+		_side_lead = ""
+		_side_phase = -1
+		var lateral := impulse.slide(Vector3.UP)
+		if lateral_steps and g != "legs" and bones.has("LeftFoot") and bones.has("RightFoot"):
+			var side := lateral.normalized().dot(skeleton.global_basis.x.normalized())
+			if absf(side) > 0.8:
+				_side_lead = "LeftFoot" if side > 0.0 else "RightFoot"
 		_stumble_t = 0.0
 		_caught = 0.0
 		_body_v = Vector3.ZERO
@@ -924,6 +958,8 @@ func _puppet_tick(delta: float) -> void:
 	# hips move under it — only the hips and the legs hold the body in the world (balance)
 	# (only where the hips went, not how they turned: the muscles already turn the torso with the hips, and carrying the
 	# hips' tilt too would swing the head by every degree of it)
+	if side_stepping():
+		_update_side_step(g.origin)
 	var carry := Transform3D(Basis.IDENTITY, rpb.global_position - rt.origin)
 	var gravity: Vector3 = ProjectSettings.get_setting("physics/3d/default_gravity", 9.8) \
 		* ProjectSettings.get_setting("physics/3d/default_gravity_vector", Vector3.DOWN)
@@ -933,6 +969,8 @@ func _puppet_tick(delta: float) -> void:
 		var pb := bones[n] as PhysicalBone3D
 		var anim_w: Transform3D = g * (_target_mod.targets[n] as Transform3D) * pb.body_offset
 		var tw := anim_w if n == root or _group[n] == "legs" else carry * anim_w
+		if side_stepping() and n in ["LeftFoot", "RightFoot"]:
+			tw.origin += _side_offset(n, g.origin)
 		var prev: Transform3D = _prev_target_w.get(n, tw)
 		_prev_target_w[n] = tw
 		var base: float = root_pin if n == root else (foot_pin if "Foot" in n or "Toes" in n else float(pin_weights.get(_group[n], 0.3)))
@@ -1024,6 +1062,45 @@ func _stumble_tick(delta: float) -> bool:
 		_support_h = 1.0
 		recovered.emit()
 	return false
+
+
+## While true, use a standing pose for the legs. The foot pins supply the lateral catch step.
+func side_stepping() -> bool:
+	return stumbling() and _side_lead != ""
+
+
+func _update_side_step(origin: Vector3) -> void:
+	var phase := int(_stumble_t / SIDE_STEP_TIME)
+	if phase == _side_phase:
+		return
+	_side_phase = phase
+	if phase % 2 == 0:
+		_side_origin = origin
+		# A second shove can reverse the next step while the first foot is landing.
+		var left := (bones["LeftFoot"] as PhysicalBone3D).global_position
+		var right := (bones["RightFoot"] as PhysicalBone3D).global_position
+		_side_lead = "LeftFoot" if _body_v.dot(left - right) > 0.0 else "RightFoot"
+		var deceleration := maxf(stumble_brake, 0.01)
+		var stopping_time := _body_v.length() / deceleration
+		var duration := minf(2.0 * SIDE_STEP_TIME, stopping_time)
+		var distance := (_body_v.length() - 0.5 * deceleration * duration) * duration
+		_side_stride = _body_v.normalized() * minf(distance, 0.44)
+
+
+func _side_offset(foot: String, origin: Vector3) -> Vector3:
+	var t := fmod(_stumble_t, SIDE_STEP_TIME) / SIDE_STEP_TIME
+	var lead := foot == _side_lead
+	var advance := smoothstep(0.0, 1.0, t)
+	var offset := (_side_origin - origin).slide(Vector3.UP)
+	var lift := sin(PI * t) * minf(0.18, _side_stride.length() * 0.55)
+	if _side_phase % 2 == 0:
+		if lead:
+			offset += _side_stride * advance + Vector3.UP * lift
+		return offset
+	# Bring the trailing foot under the hips as the first foot takes weight.
+	if lead:
+		return (offset + _side_stride) * (1.0 - advance)
+	return offset * (1.0 - advance) + Vector3.UP * lift
 
 
 ## Puppet: stumbling after a blow — move the character at stumble_velocity() meanwhile.

@@ -17,6 +17,12 @@ Godot 4.4+, Jolt or Godot Physics.
 
 ![Getting up from the back and from face down](docs/getup.gif)
 
+## New in 0.5.0
+
+![Crate impact at 14 and 20 m/s](docs/crate-050.gif)
+
+Press Q to throw a crate. Light contact barely shifts the character, a stronger impact triggers a catch step, and a heavy impact can knock the character down. Side shoves now lead with the foot in the direction of travel.
+
 ## New in 0.4.0
 
 ![The same fall in 0.3.0 and 0.4.0](docs/fall-040.gif)
@@ -80,6 +86,10 @@ ragdoll.stagger(&"UpperChest", dir * 12.0)    # step at ragdoll.stagger_velocity
 See `demo/character.gd` for a complete character.
 
 For a shove or knock-down at a known contact point, pass its world position as the final argument to `puppet_hit`, `stagger` or `knock`. An off-centre impulse can turn the struck physical bone.
+
+For lateral recovery steps, set `ragdoll.lateral_steps = true` on a humanoid with `LeftFoot` and `RightFoot`. Keep moving at `stumble_velocity()` and play a standing pose while `side_stepping()` is true. The foot pins move the leading foot sideways and then bring the trailing foot under the body. The demo enables this option.
+
+For collisions already resolved by the physics engine, call `puppet_contact(bone_name, impulse)` with the new world-space impulse transferred during a physics tick in N·s. This triggers a balance response without adding a second physical impulse. The demo crate uses its change in horizontal momentum and splits it across simultaneous contacts.
 
 ## How it works
 

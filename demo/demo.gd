@@ -159,12 +159,15 @@ func _use_tool(at: Vector2) -> void:
 			c.knock_down(bone, Vector3(dir.x, 0.15, dir.z).normalized() * amount, p[2])
 
 
-func _throw_crate() -> void:
+func _throw_crate() -> RigidBody3D:
 	var r := _ray(get_viewport().get_mouse_position())
-	var crate := RigidBody3D.new()
+	var crate := preload("res://demo/crate.gd").new()
+	crate.max_contacts_reported = 16
 	crate.mass = 8.0
-	crate.collision_layer = 1
-	crate.collision_mask = 1 | (1 << 9)
+	crate.collision_layer = 1 << 10
+	crate.collision_mask = 1 | (1 << 9) | (1 << 10)
+	crate.characters = characters
+	crate.continuous_cd = true
 	var cs := CollisionShape3D.new()
 	var box := BoxShape3D.new()
 	box.size = Vector3.ONE * 0.4
@@ -183,6 +186,7 @@ func _throw_crate() -> void:
 	crate.linear_velocity = r[1] * 14.0
 	crate.angular_velocity = Vector3(randf(), randf(), randf()) * 4.0
 	get_tree().create_timer(12.0, true, false, true).timeout.connect(crate.queue_free)
+	return crate
 
 
 ## A red flash where the blow landed and an arrow along it.
