@@ -100,6 +100,8 @@ signal recovered
 @export var stumble_step_speed := 2.8
 ## Enable procedural side steps on humanoids. Play a standing pose while side_stepping() is true.
 @export var lateral_steps := false
+## Static world layers for a forward wall catch during a stumble. Zero disables the reach.
+@export_flags_3d_physics var wall_mask := 0
 ## Puppet, stumbling: a body sent off below this speed (m/s) is caught by the steps; faster (up to balance_max_speed)
 ## it stumbles a few steps and trips — sooner the faster it goes.
 @export var stumble_catch_speed := 1.8
@@ -173,6 +175,10 @@ var _drift_prev := Vector3.INF
 var _com_speed := 0.0
 var _fall_at := -1.0
 var _leg_buckled := false
+var _wall_release := -1.0
+var _wall_planes := {}
+var _wall_targets := {}
+var _wall_dir := Vector3.ZERO
 var _stumble := false
 var _stumble_t := 0.0
 const SIDE_STEP_TIME := 0.22
@@ -410,6 +416,8 @@ func _descends(k: String, ancestor: String) -> bool:
 ## how it moved relative to the root in the animation. spin — extra angular velocity of every bone.
 func start(v := Vector3.ZERO, spin := Vector3.ZERO, exceptions: Array = [], exception_time := 1.0) -> void:
 	_leg_buckled = false
+	_wall_planes.clear()
+	_wall_release = -1.0
 	_end_writhe()
 	_alive = false
 	_stop_partial()
@@ -638,6 +646,8 @@ func puppet(on: bool, keep_physics := false) -> void:
 	_fall_at = -1.0
 	_leg_buckled = false
 	_stumble = false
+	_wall_release = -1.0
+	_wall_planes.clear()
 	_support_h = 1.0
 	_com_prev = Vector3.INF
 	for n: String in bones:
@@ -763,6 +773,10 @@ func _respond_to_hit(bone_name: StringName, impulse: Vector3, unpin: float, bala
 		_fall_at = _t + 0.2 if _fall_at < 0.0 else minf(_fall_at, _t + 0.2)
 		return
 	if not _stumble:
+		_wall_release = -1.0
+		_wall_dir = Vector3.ZERO
+		_wall_targets.clear()
+		_wall_planes.clear()
 		_side_lead = ""
 		_side_phase = -1
 		var lateral := impulse.slide(Vector3.UP)
@@ -884,6 +898,12 @@ func release(how := "fall", dv := Vector3.ZERO) -> void:
 	_puppet = false
 	# a stumbling body that lost it trips over its feet: they catch, the rest goes on the way it went
 	var trip_v := _body_v if _stumble else Vector3.ZERO
+	_wall_release = 0.0 if _stumble and not _wall_planes.is_empty() else -1.0
+	# Do not add a second burst of speed into a wall already in arm's reach.
+	for plane: Plane in _wall_planes.values():
+		var normal := plane.normal.slide(Vector3.UP).normalized()
+		if trip_v.dot(normal) < 0.0:
+			trip_v = trip_v.slide(normal)
 	_stumble = false
 	_snapshot.clear()
 	if _target_mod:
@@ -958,6 +978,8 @@ func _puppet_tick(delta: float) -> void:
 	# hips move under it — only the hips and the legs hold the body in the world (balance)
 	# (only where the hips went, not how they turned: the muscles already turn the torso with the hips, and carrying the
 	# hips' tilt too would swing the head by every degree of it)
+	if _stumble:
+		_wall_tick(delta)
 	if side_stepping():
 		_update_side_step(g.origin)
 	var carry := Transform3D(Basis.IDENTITY, rpb.global_position - rt.origin)
@@ -1056,12 +1078,92 @@ func _stumble_tick(delta: float) -> bool:
 	if _drift.length() > stumble_max_drift or _stumble_t > stumble_time or (_trip_at >= 0.0 and _stumble_t >= _trip_at):
 		return true
 	_caught = _caught + delta if _body_v.length() < 0.15 and _drift.length() < 0.1 else 0.0
-	if _caught > 0.2:
+	if _caught > (0.36 if wall_bracing() else 0.2):
+		if wall_bracing():
+			_wall_release = _t
 		_stumble = false
 		_step_v = Vector3.ZERO
 		_support_h = 1.0
 		recovered.emit()
 	return false
+
+
+## True while at least one arm is reaching for a wall during a stumble.
+func wall_bracing() -> bool:
+	return stumbling() and not _wall_targets.is_empty()
+
+
+# Uncurl the fingers through contact and blend back to the clip on release.
+func _palm_weight() -> float:
+	if wall_bracing():
+		return 1.0
+	if _wall_release >= 0.0:
+		return 1.0 - smoothstep(0.22, 0.42, _t - _wall_release) if _puppet else 1.0
+	return 0.0
+
+
+# Predict each shoulder's path independently so an arm past the edge stays free.
+# Only a forearm actually near the surface can brake the simulated stumble.
+func _wall_tick(delta: float) -> void:
+	_wall_targets.clear()
+	_wall_planes.clear()
+	if wall_mask == 0 or _leg_buckled:
+		return
+	var speed := _body_v.length()
+	if speed > 0.3:
+		_wall_dir = _body_v / speed
+	if _wall_dir.is_zero_approx() or _wall_dir.dot(skeleton.global_basis.z.normalized()) < 0.45:
+		return
+	var space := skeleton.get_world_3d().direct_space_state
+	var mask := wall_mask & collision_mask & ~collision_layer
+	var support := Vector3.ZERO
+	for side: String in ["Left", "Right"]:
+		var ua := side + "UpperArm"
+		var la := side + "LowerArm"
+		if not bones.has(ua) or not bones.has(la):
+			continue
+		if kinematic.has(ua) or kinematic.has(la) or kinematic.has(side + "Hand"):
+			continue
+		var upper := bones[ua] as PhysicalBone3D
+		var lower := bones[la] as PhysicalBone3D
+		var a := float(upper.get_meta(&"ragdoll_length", 0.0))
+		var b := float(lower.get_meta(&"ragdoll_length", 0.0))
+		if minf(a, b) <= 0.0:
+			continue
+		var shoulder := upper.global_position + upper.global_basis.z * (0.5 * a)
+		var reach := a + b + minf(speed * 0.32, 0.65)
+		var query := PhysicsRayQueryParameters3D.create(shoulder, shoulder + _wall_dir * reach, mask)
+		var hit := space.intersect_ray(query)
+		if hit.is_empty() or PhysicsServer3D.body_get_mode(hit.rid) != PhysicsServer3D.BODY_MODE_STATIC:
+			continue
+		var normal: Vector3 = hit.normal
+		if absf(normal.y) > 0.25 or normal.dot(_wall_dir) > -0.5:
+			continue
+		_wall_planes[side] = Plane(normal, hit.position)
+		# Fold the elbow down and out as the shoulder closes on the plane.
+		var length := clampf(shoulder.distance_to(hit.position), absf(a - b) + 0.001, a + b)
+		var along := (a * a + length * length - b * b) / (2.0 * length)
+		var outward := skeleton.global_basis.x * (1.0 if side == "Left" else -1.0)
+		var pole := (Vector3.DOWN + outward * 0.65).slide(_wall_dir).normalized()
+		var elbow := _wall_dir * along + pole * sqrt(maxf(0.0, a * a - along * along))
+		_wall_targets[ua] = _aim(ua, elbow)
+		_wall_targets[la] = _aim(la, _wall_dir * length - elbow)
+		var wrist := lower.global_position - lower.global_basis.z * (0.5 * b)
+		if absf(normal.dot(wrist - hit.position)) < 0.035:
+			query.from = wrist + normal * 0.08
+			query.to = wrist - normal * 0.06
+			var touch := space.intersect_ray(query)
+			if not touch.is_empty() and touch.rid == hit.rid:
+				support += normal.slide(Vector3.UP).normalized()
+	if support.is_zero_approx():
+		return
+	# Keep tangential momentum. Two arms can take more load than one.
+	var n := support.normalized()
+	var closing := -_body_v.dot(n)
+	if closing > 0.0 and closing < balance_max_speed:
+		_body_v += n * minf(closing, 7.0 * support.length() * delta)
+		if _body_v.length() <= stumble_catch_speed:
+			_trip_at = -1.0
 
 
 ## While true, use a standing pose for the legs. The foot pins supply the lateral catch step.
@@ -1286,6 +1388,7 @@ func _physics_process(delta: float) -> void:
 		overrides = _brace_targets()
 	elif stumbling():
 		overrides = _stumble_arm_targets()
+		overrides.merge(_wall_targets, true)
 	elif _rolling:
 		_roll_tick(delta)
 		# legs straight, head in line, arms along the sides — a body rolls over as a log (an arm left under the chest or
@@ -1369,6 +1472,8 @@ func _physics_process(delta: float) -> void:
 		# velocity towards "parent's + correction of the pose error"; the parent gets the opposite change scaled by
 		# inertia (no swimming: a ragdoll cannot push itself through the air).
 		var rate := frequency * s * (hit_stiffness if not _partial.is_empty() and not _stagger else 1.0)   # rad/s per rad
+		if wall_bracing() and _wall_targets.has(n):
+			rate *= brace_stiffness
 		if overrides.has(n) and _brace > 0.0:
 			rate *= lerpf(1.0, brace_stiffness, _brace)   # a protective reflex is faster than holding a pose
 		var ppb := bones[p] as PhysicalBone3D

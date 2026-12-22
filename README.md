@@ -17,6 +17,22 @@ Godot 4.4+, Jolt or Godot Physics.
 
 ![Getting up from the back and from face down](docs/getup.gif)
 
+## New in 0.6.0
+
+![The same forward shove toward a wall in 0.5.0 and 0.6.0](docs/wall-060.gif)
+
+Press **V** to replay a 145 N·s shove from one metre away. **Shift+V** repeats it with the wall catch disabled.
+The puppet reaches with each arm independently, bends its elbows and opens its hands. A wrist near the wall slows the
+stumble along the wall normal. A glancing impact can still carry the character sideways, and a hard hit can overwhelm the arms.
+
+Set `wall_mask` to static world layers included in `collision_mask` to enable this on your puppet. It defaults to zero.
+The reach expects a humanoid facing local +Z, with UpperArm and LowerArm bodies on each participating side.
+Keep moving the controller at `stumble_velocity()` during the catch. Hands and fingers are posed visually on the
+standard humanoid rig. The forearms provide the physical contact. Moving obstacles and low rails are outside this feature.
+
+Run `godot --headless --fixed-fps 60 --script res://demo/tools/probe_wall.gd` for the eight wall cases.
+Use `probe_wall_mesh.gd` with the same options to check skinned head and hand clearance in the demo.
+
 ## New in 0.5.0
 
 ![Crate impact at 14 and 20 m/s](docs/crate-050.gif)
@@ -58,6 +74,7 @@ Mannequin and animations: [Quaternius Universal Animation Library](https://quate
 var ragdoll := ActiveRagdoll.create($Skeleton3D, RagdollProfile.humanoid())
 ragdoll.collision_layer = 1 << 9   # own layer, not in the mask
 ragdoll.collision_mask = 1         # world
+ragdoll.wall_mask = 1              # optional forward wall catches
 
 # Puppet mode
 ragdoll.puppet(true)
@@ -112,6 +129,7 @@ body relative to the hips, the hips and feet in the world). Behaviours change mu
 | `stagger(bone, impulse)`, `staggering()`, `stagger_velocity()` | blow that may knock over, without puppet mode |
 | `puppet(on)`, `puppet_hit(bone, impulse, unpin, balance)`, `release(how)` | puppet mode |
 | `drift()`, `stumbling()`, `stumble_velocity()` | where the feet should go |
+| `wall_bracing()` | at least one arm is reaching for a static wall |
 | `writhe()`, `writhing()` | hurt on the ground |
 | `lying_on_back()`, `lying_face_down()`, `roll_over()` | lying |
 | `get_up_transform()`, `clip_pose()`, `get_up(duration)` | getting up along a clip |

@@ -64,6 +64,7 @@ func _ready() -> void:
 	ragdoll.collision_layer = 1 << 9      # the ragdoll layer: not in its own mask, self_collision adds it back
 	ragdoll.collision_mask = 1            # the world
 	ragdoll.lateral_steps = true
+	ragdoll.wall_mask = 1
 	ragdoll.balance_lost.connect(_on_balance_lost)
 	# down alive and lying still: hurt, it moves on the ground and holds the wound
 	ragdoll.settled.connect(func() -> void:
@@ -136,7 +137,7 @@ func _physics_process(delta: float) -> void:
 
 func _animate(v: Vector3) -> void:
 	var speed := v.length()
-	if speed < 0.15 or ragdoll.side_stepping():
+	if speed < 0.15 or ragdoll.side_stepping() or (ragdoll.wall_bracing() and speed < 0.75):
 		_play("Idle")
 		anim.speed_scale = 1.0
 		return

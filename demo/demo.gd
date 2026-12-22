@@ -26,6 +26,7 @@ var puppet := true
 ## The camera follows the player (off — whoever drives the demo places it).
 var follow := true
 
+var _wall_actor: CharacterBody3D
 var _yaw := 0.35
 var _pitch := -0.22
 var _dist := 4.5
@@ -88,6 +89,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if key == TOOLS[i]["key"]:
 				_set_tool(i)
 		match key:
+			KEY_V:
+				_wall_demo(not event.shift_pressed)
 			KEY_Q:
 				_throw_crate()
 			KEY_C:
@@ -106,6 +109,31 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_BACKSPACE:
 				Engine.time_scale = 1.0
 				get_tree().reload_current_scene()
+
+
+# A fresh puppet and the same camera for both takes. Keep the player where it was.
+func _wall_demo(enabled: bool) -> void:
+	if is_instance_valid(_wall_actor):
+		return
+	_wall_actor = preload("res://demo/character.tscn").instantiate()
+	_wall_actor.name = "WallCatch"
+	_wall_actor.position = Vector3(-1.5, 0, -3.85)
+	_wall_actor.rotation.y = PI
+	add_child(_wall_actor)
+	_wall_actor.ragdoll.wall_mask = 1 if enabled else 0
+	var view := Camera3D.new()
+	add_child(view)
+	view.fov = 39.0
+	view.global_position = Vector3(1.7, 1.42, -3.0)
+	view.look_at(Vector3(-1.5, 0.93, -4.05))
+	view.make_current()
+	await get_tree().create_timer(0.5, false, true).timeout
+	_wall_actor.shove(&"UpperChest", Vector3.FORWARD * 145.0)
+	await get_tree().create_timer(2.5, false, true).timeout
+	camera.make_current()
+	view.queue_free()
+	_wall_actor.queue_free()
+	_wall_actor = null
 
 
 # ------------------------------------------------------------------ tools
@@ -324,7 +352,7 @@ func _build_ui() -> void:
 		toggles.add_child(cb)
 		cb.set_meta(&"toggle", t[0])
 	var help := Label.new()
-	help.text = "WASD walk, Shift run · RMB orbit, wheel zoom\nLMB use the tool on a body · Q throw a crate\nC crawl · R get up · Backspace restart"
+	help.text = "WASD walk, Shift run · RMB orbit, wheel zoom\nLMB use the tool on a body · Q throw a crate\nV wall catch · Shift+V without support\nC crawl · R get up · Backspace restart"
 	help.modulate = Color(1, 1, 1, 0.7)
 	box.add_child(help)
 	_status = Label.new()
@@ -344,7 +372,9 @@ func _update_status() -> void:
 		var on: bool = {"P Puppet": puppet, "T Slow-mo": slow, "B Bodies": show_bodies}[cb.get_meta(&"toggle")]
 		(cb as CheckButton).set_pressed_no_signal(on)
 	var c: CharacterBody3D = _character_under_mouse()
-	if c == null:
+	if is_instance_valid(_wall_actor):
+		c = _wall_actor
+	elif c == null:
 		c = player
 	var ar: ActiveRagdoll = c.ragdoll
 	var state := "animated"
@@ -360,7 +390,9 @@ func _update_status() -> void:
 		state = "puppet"
 	if ar.staggering():
 		state += ", staggering"
-	if ar.stumbling():
+	if ar.wall_bracing():
+		state += ", reaching for wall"
+	elif ar.stumbling():
 		state += ", stumbling"
 	if ar.hitting():
 		state += ", hit"
