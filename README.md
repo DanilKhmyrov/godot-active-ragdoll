@@ -17,6 +17,27 @@ Godot 4.4+, Jolt or Godot Physics.
 
 ![Getting up from the back and from face down](docs/getup.gif)
 
+## New in 0.7.0
+
+![The same 125 N·s shove towards a 32 cm curb in 0.6.0 and 0.7.0](docs/curb-070.gif)
+
+Press **G** for a forward trip over a curb. **Shift+G** repeats the shove with obstacle detection disabled.
+A slow stumble can stop against a step. At higher speed the feet stop, the torso continues forward and the arms
+reach out to cushion the landing. The controller must actually lose travel with a low obstacle in a foot's path.
+The check runs during a stumble, so it leaves ordinary walking and stair climbing to your controller.
+
+Set `step_mask` to the static world layers in `collision_mask` and keep moving the controller at
+`stumble_velocity()`. The default mask is zero. `trip_speed` sets the speed into the obstacle needed to trip
+(default 0.85 m/s). Use `tripped()` in the `balance_lost` callback to identify a blocked step, then call
+`release("fall")` as usual. The forward reach uses a +Z-facing humanoid with an UpperChest and both arm chains.
+
+The demo sets optional `step_clearance` samples for its mannequin. Each Vector4 holds a bone-local point
+and a clearance radius in metres. Fit these to your own mesh in parent-to-child order. The visual correction
+uses extra rays during stumbles and after trips. Small intersections can remain at corners.
+
+Run `godot --headless --fixed-fps 60 --script res://demo/tools/probe_step.gd` for the obstacle and recovery cases.
+Use `probe_step_mesh.gd` with the same options to check the skinned head, hands and legs against the floor and curb.
+
 ## New in 0.6.0
 
 ![The same forward shove toward a wall in 0.5.0 and 0.6.0](docs/wall-060.gif)
@@ -75,6 +96,7 @@ var ragdoll := ActiveRagdoll.create($Skeleton3D, RagdollProfile.humanoid())
 ragdoll.collision_layer = 1 << 9   # own layer, not in the mask
 ragdoll.collision_mask = 1         # world
 ragdoll.wall_mask = 1              # optional forward wall catches
+ragdoll.step_mask = 1              # optional trips on blocked catch steps
 
 # Puppet mode
 ragdoll.puppet(true)
@@ -129,6 +151,7 @@ body relative to the hips, the hips and feet in the world). Behaviours change mu
 | `stagger(bone, impulse)`, `staggering()`, `stagger_velocity()` | blow that may knock over, without puppet mode |
 | `puppet(on)`, `puppet_hit(bone, impulse, unpin, balance)`, `release(how)` | puppet mode |
 | `drift()`, `stumbling()`, `stumble_velocity()` | where the feet should go |
+| `tripped()` | a low obstacle caused the fall, cleared on the next start, puppet reset or stop |
 | `wall_bracing()` | at least one arm is reaching for a static wall |
 | `writhe()`, `writhing()` | hurt on the ground |
 | `lying_on_back()`, `lying_face_down()`, `roll_over()` | lying |

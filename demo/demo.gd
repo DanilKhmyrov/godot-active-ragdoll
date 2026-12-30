@@ -5,6 +5,7 @@ extends Node3D
 ##   WASD — walk (Shift — run), right mouse — orbit, wheel — zoom
 ##   left mouse — use the tool on the body under the cursor; 1–4 — tools; Q — throw a crate
 ##   C — crawl (the body under the cursor, or you), R — everybody stands up, P — puppet mode on/off
+##   G — curb trip, V — wall catch, hold Shift with either to compare
 ##   T — slow motion, B — show physical bodies, Backspace — restart
 
 const TOOLS := [
@@ -26,7 +27,7 @@ var puppet := true
 ## The camera follows the player (off — whoever drives the demo places it).
 var follow := true
 
-var _wall_actor: CharacterBody3D
+var _replay_actor: CharacterBody3D
 var _yaw := 0.35
 var _pitch := -0.22
 var _dist := 4.5
@@ -53,6 +54,8 @@ func _process(delta: float) -> void:
 		float(Input.is_key_pressed(KEY_S)) - float(Input.is_key_pressed(KEY_W)))
 	input = input.limit_length(1.0)
 	var basis_flat := Basis(Vector3.UP, _yaw)
+	if is_instance_valid(_replay_actor):
+		input = Vector2.ZERO
 	player.move_dir = basis_flat * Vector3(input.x, 0.0, input.y)
 	player.running = Input.is_key_pressed(KEY_SHIFT)
 	_update_status()
@@ -67,6 +70,10 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if is_instance_valid(_replay_actor):
+		# Picking still uses the main camera, so ignore hits during a replay.
+		if not event is InputEventKey or not event.keycode in [KEY_T, KEY_BACKSPACE]:
+			return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		match mb.button_index:
@@ -89,8 +96,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if key == TOOLS[i]["key"]:
 				_set_tool(i)
 		match key:
-			KEY_V:
-				_wall_demo(not event.shift_pressed)
+			KEY_V, KEY_G:
+				_replay(key == KEY_G, not event.shift_pressed)
 			KEY_Q:
 				_throw_crate()
 			KEY_C:
@@ -112,28 +119,42 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 # A fresh puppet and the same camera for both takes. Keep the player where it was.
-func _wall_demo(enabled: bool) -> void:
-	if is_instance_valid(_wall_actor):
+func _replay(step: bool, enabled: bool) -> void:
+	if is_instance_valid(_replay_actor):
 		return
-	_wall_actor = preload("res://demo/character.tscn").instantiate()
-	_wall_actor.name = "WallCatch"
-	_wall_actor.position = Vector3(-1.5, 0, -3.85)
-	_wall_actor.rotation.y = PI
-	add_child(_wall_actor)
-	_wall_actor.ragdoll.wall_mask = 1 if enabled else 0
+	var obstacle: CSGBox3D
 	var view := Camera3D.new()
 	add_child(view)
-	view.fov = 39.0
-	view.global_position = Vector3(1.7, 1.42, -3.0)
-	view.look_at(Vector3(-1.5, 0.93, -4.05))
+	view.fov = 34.0 if step else 39.0
+	_replay_actor = preload("res://demo/character.tscn").instantiate()
+	_replay_actor.name = ("BlockedStep" if step else "WallCatch") + ("On" if enabled else "Off")
+	if step:
+		obstacle = $Level/LowBox.duplicate() as CSGBox3D
+		obstacle.position = Vector3(-8.0, 0.16, 4.0)
+		obstacle.size = Vector3(2.4, 0.32, 0.28)
+		add_child(obstacle)
+		_replay_actor.position = Vector3(-8.0, 0, 3.21)
+		view.global_position = Vector3(-3.85, 1.63, 5.25)
+		view.look_at(Vector3(-8.0, 0.82, 4.24))
+	else:
+		_replay_actor.position = Vector3(-1.5, 0, -3.85)
+		_replay_actor.rotation.y = PI
+		view.global_position = Vector3(1.7, 1.42, -3.0)
+		view.look_at(Vector3(-1.5, 0.93, -4.05))
+	add_child(_replay_actor)
+	if not enabled:
+		_replay_actor.ragdoll.wall_mask = 0
+		_replay_actor.ragdoll.step_mask = 0
 	view.make_current()
 	await get_tree().create_timer(0.5, false, true).timeout
-	_wall_actor.shove(&"UpperChest", Vector3.FORWARD * 145.0)
+	_replay_actor.shove(&"UpperChest", Vector3.BACK * 125.0 if step else Vector3.FORWARD * 145.0)
 	await get_tree().create_timer(2.5, false, true).timeout
 	camera.make_current()
 	view.queue_free()
-	_wall_actor.queue_free()
-	_wall_actor = null
+	if obstacle:
+		obstacle.queue_free()
+	_replay_actor.queue_free()
+	_replay_actor = null
 
 
 # ------------------------------------------------------------------ tools
@@ -352,7 +373,7 @@ func _build_ui() -> void:
 		toggles.add_child(cb)
 		cb.set_meta(&"toggle", t[0])
 	var help := Label.new()
-	help.text = "WASD walk, Shift run · RMB orbit, wheel zoom\nLMB use the tool on a body · Q throw a crate\nV wall catch · Shift+V without support\nC crawl · R get up · Backspace restart"
+	help.text = "WASD walk, Shift run · RMB orbit, wheel zoom\nLMB use the tool on a body · Q throw a crate\nG trip over curb · V wall catch\nHold Shift with G or V to compare\nC crawl · R get up · Backspace restart"
 	help.modulate = Color(1, 1, 1, 0.7)
 	box.add_child(help)
 	_status = Label.new()
@@ -372,8 +393,8 @@ func _update_status() -> void:
 		var on: bool = {"P Puppet": puppet, "T Slow-mo": slow, "B Bodies": show_bodies}[cb.get_meta(&"toggle")]
 		(cb as CheckButton).set_pressed_no_signal(on)
 	var c: CharacterBody3D = _character_under_mouse()
-	if is_instance_valid(_wall_actor):
-		c = _wall_actor
+	if is_instance_valid(_replay_actor):
+		c = _replay_actor
 	elif c == null:
 		c = player
 	var ar: ActiveRagdoll = c.ragdoll
@@ -385,7 +406,7 @@ func _update_status() -> void:
 	elif c.getting_up:
 		state = "getting up"
 	elif c.down:
-		state = "down"
+		state = "tripped" if ar.tripped() else "down"
 	elif ar.is_puppet():
 		state = "puppet"
 	if ar.staggering():

@@ -52,13 +52,20 @@ func _process_modification_with_delta(_delta: float) -> void:
 	for i in _bones:
 		sk.set_bone_pose_position(i, sk.get_bone_rest(i).origin)
 		if ragdoll.is_running() and not ragdoll.is_puppet() and _leg_bodies.has(i):
-			_keep_leg_above_floor(sk, i, _leg_bodies[i])
+			_keep_above_floor(sk, i, _leg_bodies[i])
 	var palm_weight := ragdoll._palm_weight()
 	if palm_weight > 0.0:
 		if not ragdoll.is_puppet() and ragdoll.bones.has("Head"):
 			_keep_head_clear(sk, ragdoll.bones["Head"])
 		for side: String in ragdoll._wall_planes:
 			_open_hand(sk, side, ragdoll._wall_planes[side], palm_weight)
+	elif ragdoll.tripped() and not ragdoll.is_puppet():
+		if ragdoll.bones.has("Head"):
+			_keep_above_floor(sk, ragdoll._idx["Head"], ragdoll.bones["Head"])
+		for side: String in ["Left", "Right"]:
+			_open_hand(sk, side, Plane(), 1.0)
+	if ragdoll.tripped() or (ragdoll.stumbling() and ragdoll.step_mask != 0):
+		_step_clearance(sk)
 	# puppet: bones shown exactly as the target (a hand holding something)
 	if ragdoll.is_puppet() and not ragdoll.kinematic.is_empty() and ragdoll._target_mod:
 		var tg: Dictionary = ragdoll._target_mod.targets
@@ -67,8 +74,49 @@ func _process_modification_with_delta(_delta: float) -> void:
 				sk.set_bone_global_pose(ragdoll._idx[n], tg[n])
 
 
-## Softly limit the rest-length correction when it would push a simulated leg through the ground.
-func _keep_leg_above_floor(sk: Skeleton3D, i: int, body: PhysicalBone3D) -> void:
+# The controller may stop against a step before the toes clear it. Test the
+# visible pose after the physics rotations and rest offsets have been applied.
+func _step_clearance(sk: Skeleton3D) -> void:
+	var space := sk.get_world_3d().direct_space_state
+	var ray := PhysicsRayQueryParameters3D.new()
+	ray.collision_mask = ragdoll.collision_mask & ~ragdoll.collision_layer
+	for bone: String in ragdoll.step_clearance:
+		if ragdoll.kinematic.has(bone):
+			continue
+		var i := sk.find_bone(bone)
+		if i < 0:
+			continue
+		var pose := sk.get_bone_global_pose(i)
+		var world := sk.global_transform * pose
+		var lift := 0.0
+		var push := Vector3.ZERO
+		for sample: Vector4 in ragdoll.step_clearance[bone]:
+			var center := world * Vector3(sample.x, sample.y, sample.z)
+			ray.to = center - Vector3.UP * sample.w
+			ray.from = ray.to + Vector3.UP * 0.085
+			var hit := space.intersect_ray(ray)
+			if not hit.is_empty() and hit.normal.y > 0.6:
+				lift = maxf(lift, hit.position.y - ray.to.y)
+			if ragdoll.tripped() and not bone.ends_with("UpperLeg") and bone != "Head":
+				# The toes approach the near face. Knees may come down on
+				# the far face after crossing the edge.
+				var span := ragdoll._trip_dir * sample.w
+				for sign_value: float in [-1.0, 1.0]:
+					ray.from = center
+					ray.to = center + span * sign_value
+					hit = space.intersect_ray(ray)
+					if not hit.is_empty() and absf(hit.normal.y) < 0.25:
+						var normal: Vector3 = hit.normal
+						var depth := sample.w - normal.dot(center - hit.position)
+						if depth > push.length():
+							push = normal * depth
+		if lift > 0.0 or not push.is_zero_approx():
+			pose.origin += sk.global_basis.inverse() * (Vector3.UP * lift + push).limit_length(0.07)
+			sk.set_bone_global_pose(i, pose)
+
+
+## Softly limit the rest-length correction when it would push a limb or head through the ground.
+func _keep_above_floor(sk: Skeleton3D, i: int, body: PhysicalBone3D) -> void:
 	var pose := sk.get_bone_global_pose(i)
 	var visible_body := sk.global_transform * pose * body.body_offset
 	var radius: float = body.get_meta(&"ragdoll_radius", 0.05)
@@ -103,7 +151,7 @@ func _open_hand(sk: Skeleton3D, side: String, wall: Plane, blend: float) -> void
 	if lower < 0 or upper < 0:
 		return
 	var space := sk.get_world_3d().direct_space_state
-	var near_wall := wall.distance_to(wrist) < 0.32
+	var near_wall := wall.normal != Vector3.ZERO and wall.distance_to(wrist) < 0.32
 	# After a fall, guard a trapped hand only where the wall still exists.
 	if near_wall and not ragdoll.wall_bracing():
 		var at := wall.project(wrist + Vector3.UP * 0.10)

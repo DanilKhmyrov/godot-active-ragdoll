@@ -102,6 +102,10 @@ signal recovered
 @export var lateral_steps := false
 ## Static world layers for a forward wall catch during a stumble. Zero disables the reach.
 @export_flags_3d_physics var wall_mask := 0
+## Static low obstacles that can block a catch step. Zero disables the check.
+@export_flags_3d_physics var step_mask := 0
+## Speed into the obstacle (m/s) above which a blocked step trips the puppet.
+@export var trip_speed := 0.85
 ## Puppet, stumbling: a body sent off below this speed (m/s) is caught by the steps; faster (up to balance_max_speed)
 ## it stumbles a few steps and trips — sooner the faster it goes.
 @export var stumble_catch_speed := 1.8
@@ -162,6 +166,9 @@ var _puppet := false
 ## Puppet: bones shown exactly as the target after physics (their bodies still pinned hard and colliding) — a hand
 ## holding a weapon in first person must not lag. {bone name: true}. BoneLengthGuard applies it.
 var kinematic := {}
+## Optional mesh clearance samples for catch steps and trips. Keyed by bone name.
+## Each Vector4 holds a local position (xyz) and radius in metres (w).
+var step_clearance := {}
 ## Puppet: pin weight overrides {bone name: weight} (taken when larger than the group's).
 var pin_override := {}
 var _target_mod: TargetPoseModifier
@@ -174,6 +181,10 @@ var _drift := Vector3.ZERO
 var _drift_prev := Vector3.INF
 var _com_speed := 0.0
 var _fall_at := -1.0
+var _step_origin := Vector3.ZERO
+var _blocked_time := 0.0
+var _tripped := false
+var _trip_dir := Vector3.ZERO
 var _leg_buckled := false
 var _wall_release := -1.0
 var _wall_planes := {}
@@ -415,6 +426,7 @@ func _descends(k: String, ancestor: String) -> bool:
 ## v — velocity of the root (hips), world, absolute (include the character's own movement); every other bone adds
 ## how it moved relative to the root in the animation. spin — extra angular velocity of every bone.
 func start(v := Vector3.ZERO, spin := Vector3.ZERO, exceptions: Array = [], exception_time := 1.0) -> void:
+	_tripped = false
 	_leg_buckled = false
 	_wall_planes.clear()
 	_wall_release = -1.0
@@ -644,6 +656,7 @@ func puppet(on: bool, keep_physics := false) -> void:
 	_drift_prev = Vector3.INF
 	_com_speed = 0.0
 	_fall_at = -1.0
+	_tripped = false
 	_leg_buckled = false
 	_stumble = false
 	_wall_release = -1.0
@@ -784,6 +797,8 @@ func _respond_to_hit(bone_name: StringName, impulse: Vector3, unpin: float, bala
 			var side := lateral.normalized().dot(skeleton.global_basis.x.normalized())
 			if absf(side) > 0.8:
 				_side_lead = "LeftFoot" if side > 0.0 else "RightFoot"
+		_step_origin = skeleton.global_position
+		_blocked_time = 0.0
 		_stumble_t = 0.0
 		_caught = 0.0
 		_body_v = Vector3.ZERO
@@ -1068,6 +1083,8 @@ func _puppet_tick(delta: float) -> void:
 ## too far off its feet or the feet tried too long.
 func _stumble_tick(delta: float) -> bool:
 	_stumble_t += delta
+	if step_mask != 0 and _check_step(delta):
+		return true
 	# the feet go as fast as the body and make up how far behind it they are
 	_step_v = (_body_v + _drift * 4.0).limit_length(stumble_step_speed)
 	_support_h = clampf(1.0 - _drift.length() / 0.3, 0.0, 1.0)
@@ -1086,6 +1103,68 @@ func _stumble_tick(delta: float) -> bool:
 		_support_h = 1.0
 		recovered.emit()
 	return false
+
+
+# A blocked controller still asks for another full step. Only count lost
+# travel into a low face in a foot's path, with room for the torso above.
+func _check_step(delta: float) -> bool:
+	var origin := skeleton.global_position
+	var motion := (origin - _step_origin).slide(Vector3.UP) / maxf(delta, 0.0001)
+	_step_origin = origin
+	if wall_bracing() or _body_v.length() < 0.25:
+		_blocked_time = 0.0
+		return false
+	var direction := _body_v.normalized()
+	if motion.dot(direction) > _step_v.dot(direction) * 0.55:
+		_blocked_time = 0.0
+		return false
+	var space := skeleton.get_world_3d().direct_space_state
+	var mask := step_mask & collision_mask & ~collision_layer
+	var root := bones[_root_name()] as PhysicalBone3D
+	for side: String in ["Left", "Right"]:
+		var foot := bones.get(side + "Foot") as PhysicalBone3D
+		if not foot:
+			continue
+		var point := foot.global_position
+		var height := root.global_position.y - point.y
+		if height < 0.55:
+			continue
+		var reach := height * 0.34
+		var ray := PhysicsRayQueryParameters3D.create(point, point + direction * reach, mask)
+		var hit := space.intersect_ray(ray)
+		if hit.is_empty() or PhysicsServer3D.body_get_mode(hit.rid) != PhysicsServer3D.BODY_MODE_STATIC:
+			continue
+		var normal: Vector3 = hit.normal
+		if absf(normal.y) > 0.25 or normal.dot(direction) > -0.5:
+			continue
+		var rise := Vector3.UP * height * 0.56
+		ray.from = point + rise
+		ray.to = ray.from + direction * reach
+		if not space.intersect_ray(ray).is_empty():
+			continue
+		_blocked_time += delta
+		if _blocked_time < 0.05:
+			return false
+		var axis := normal.slide(Vector3.UP).normalized()
+		var speed := -_body_v.dot(axis)
+		if speed >= trip_speed:
+			_trip_dir = direction
+			_tripped = true
+			return true
+		# A slow stumble can stop against the kerb. Keep sliding along it.
+		_body_v += axis * speed
+		return false
+	_blocked_time = 0.0
+	return false
+
+
+## True from balance_lost for a blocked step until the next start, puppet reset or stop.
+func tripped() -> bool:
+	return _tripped
+
+
+func _forward_trip() -> bool:
+	return _tripped and _trip_dir.dot(skeleton.global_basis.z.normalized()) > 0.5
 
 
 ## True while at least one arm is reaching for a wall during a stumble.
@@ -1217,6 +1296,7 @@ func stumble_velocity() -> Vector3:
 
 ## Stop simulating (the caller takes the body back, e.g. a get-up animation).
 func stop() -> void:
+	_tripped = false
 	_end_writhe()
 	_puppet = false
 	_stop_partial()
@@ -1386,6 +1466,8 @@ func _physics_process(delta: float) -> void:
 	var overrides := {}
 	if _brace > 0.0:
 		overrides = _brace_targets()
+		if _forward_trip():
+			_reach_over_step(delta)
 	elif stumbling():
 		overrides = _stumble_arm_targets()
 		overrides.merge(_wall_targets, true)
@@ -1482,6 +1564,8 @@ func _physics_process(delta: float) -> void:
 		# Keep the reach stable about the trunk’s roll axis as the shoulder tips sideways.
 		if lateral_brace > 0.0 and overrides.has(n) and _group[n] == "arms":
 			parent_w -= roll_axis * parent_w.dot(roll_axis) * lateral_brace
+		if _tripped and _brace > 0.0 and overrides.has(n) and _group[n] == "arms":
+			parent_w *= 1.0 - _brace
 		var want_w := parent_w + axis * angle * rate
 		var k := clampf(damping_ratio * rate * delta * 2.0, 0.0, 0.9)
 		var dw := ((want_w - pb.angular_velocity) * k).limit_length(max_angular_step)
@@ -1935,6 +2019,42 @@ func _writhe_targets(delta: float) -> Dictionary:
 	return out
 
 
+# A planted foot stops moving while the shoulders carry on. Guide the forearms
+# ahead of the chest, with equal and opposite momentum at the shoulder girdle.
+func _reach_over_step(delta: float) -> void:
+	var chest := bones.get("UpperChest") as PhysicalBone3D
+	if chest == null:
+		return
+	var across := Vector3.UP.cross(_trip_dir)
+	var supports := 0.0
+	for side: String in ["Left", "Right"]:
+		var forearm := bones.get(side + "LowerArm") as PhysicalBone3D
+		var arm := bones.get(side + "UpperArm") as PhysicalBone3D
+		if not forearm or not arm or kinematic.has(side + "LowerArm") or kinematic.has(side + "UpperArm"):
+			continue
+		var half := 0.5 * float(forearm.get_meta(&"ragdoll_length", 0.27))
+		var length := float(arm.get_meta(&"ragdoll_length", 0.3)) + half
+		# Transfer load through a braced arm only when the wrist reaches the ground.
+		var wrist := forearm.global_position - forearm.global_basis.z * half
+		var ray := PhysicsRayQueryParameters3D.create(wrist + Vector3.UP * 0.08, wrist - Vector3.UP * 0.09, collision_mask)
+		var floor_hit := skeleton.get_world_3d().direct_space_state.intersect_ray(ray)
+		if not floor_hit.is_empty() and floor_hit.normal.y > 0.7:
+			supports += 1.0
+			continue
+		var shoulder := chest.global_position + across * (0.25 if side == "Left" else -0.25)
+		var aim := shoulder + (_trip_dir * 0.55 + Vector3.DOWN).normalized() * length
+		var change := (aim - forearm.global_position) * 17.0 + chest.linear_velocity - forearm.linear_velocity
+		change = change.limit_length(6.0) * (1.0 - exp(-27.0 * delta)) * _brace
+		forearm.linear_velocity += change
+		chest.linear_velocity -= change * (forearm.mass / chest.mass)
+	if supports > 0.0:
+		for n: String in ["Chest", "UpperChest", "Head"]:
+			var part := bones.get(n) as PhysicalBone3D
+			if part and part.linear_velocity.y < 0.0:
+				var dv := minf(-part.linear_velocity.y, 23.0 * delta * supports * _brace)
+				part.linear_velocity += Vector3.UP * dv
+
+
 ## A falling body protects itself (while _brace lasts): the arms reach for the ground the way it falls (in front,
 ## behind, to the side — the arm on the far side comes across), the head keeps off the ground (chin to chest falling
 ## backwards, face up falling forwards, tilted away falling sideways), the back rounds falling backwards so the back
@@ -1963,6 +2083,8 @@ func _brace_targets() -> Dictionary:
 		var up := hips.y
 		var lean := Vector3(up.x, 0.0, up.z)
 		dir = lean.normalized() if lean.length() > 0.1 else Vector3(fwd.x, 0.0, fwd.z).normalized()
+	if _tripped:
+		dir = _trip_dir
 	var f := dir.dot(fwd)                      # + falling forwards
 	var s := dir.dot(side_axis)                # + falling to the left
 	for side: String in ["Left", "Right"]:
@@ -1973,7 +2095,9 @@ func _brace_targets() -> Dictionary:
 		var sx := side_axis * (1.0 if side == "Left" else -1.0)
 		var toward := dir.dot(sx)              # this arm is on the side the body falls to
 		var d: Vector3
-		if toward < -0.5:
+		if _forward_trip():
+			d = (dir * 0.6 + Vector3.DOWN + sx * 0.23).normalized()
+		elif toward < -0.5:
 			# falling to the other side: this arm comes across in front
 			d = (fwd * 0.6 + dir * 0.4 + Vector3.DOWN * 0.3).normalized()
 		elif f > -0.3 or toward > 0.3:

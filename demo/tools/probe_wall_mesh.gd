@@ -11,7 +11,7 @@ func _initialize() -> void:
 	_run.call_deferred()
 
 
-func _collect(sk: Skeleton3D) -> void:
+func _collect(sk: Skeleton3D, include_legs := false) -> void:
 	_samples.clear()
 	var mesh := sk.find_child("Mannequin", true, false) as MeshInstance3D
 	var skin := mesh.skin
@@ -24,6 +24,8 @@ func _collect(sk: Skeleton3D) -> void:
 		if i == sk.find_bone("Head"):
 			groups[b] = "head"
 		for side: String in ["Left", "Right"]:
+			if include_legs and sk.get_bone_name(i) in [side + "UpperLeg", side + "LowerLeg", side + "Foot", side + "Toes"]:
+				groups[b] = "leg"
 			var hand := sk.find_bone(side + "Hand")
 			var ancestor := i
 			while ancestor >= 0 and ancestor != hand:
@@ -61,10 +63,13 @@ func _measure(sk: Skeleton3D) -> void:
 		var pos := Vector3.ZERO
 		for part: Array in sample[1]:
 			pos += (transforms[part[0]] * (part[1] as Vector3)) * float(part[2])
-		var group: String = sample[0]
-		_minimum[group] = minf(_minimum[group], pos.z + 4.85)
-		if group == "hand":
-			_minimum.floor = minf(_minimum.floor, pos.y)
+		_sample_vertex(sample[0], pos)
+
+
+func _sample_vertex(group: String, pos: Vector3) -> void:
+	_minimum[group] = minf(_minimum[group], pos.z + 4.85)
+	if group == "hand":
+		_minimum.floor = minf(_minimum.floor, pos.y)
 
 
 func _run() -> void:

@@ -65,6 +65,15 @@ func _ready() -> void:
 	ragdoll.collision_mask = 1            # the world
 	ragdoll.lateral_steps = true
 	ragdoll.wall_mask = 1
+	ragdoll.step_mask = 1
+	# The soles and the crown protrude beyond the physical capsules.
+	ragdoll.step_clearance["Head"] = [Vector4(0, 0.18, -0.02, 0.084)]
+	for side: String in ["Left", "Right"]:
+		ragdoll.step_clearance[side + "UpperLeg"] = [
+			Vector4(0, 0.025, 0, 0.105), Vector4(0, 0.16, 0, 0.1), Vector4(0, 0.36, 0, 0.08)]
+		ragdoll.step_clearance[side + "LowerLeg"] = [Vector4(0, 0.01, 0, 0.07), Vector4(0, 0.01, -0.058, 0.014)]
+		ragdoll.step_clearance[side + "Foot"] = [Vector4(0, -0.01, -0.064, 0.058)]
+		ragdoll.step_clearance[side + "Toes"] = [Vector4(0, 0.044, -0.022, 0.064)]
 	ragdoll.balance_lost.connect(_on_balance_lost)
 	# down alive and lying still: hurt, it moves on the ground and holds the wound
 	ragdoll.settled.connect(func() -> void:
